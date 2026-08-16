@@ -536,6 +536,29 @@ normalize_and_join_sync_urls :: proc(t: ^testing.T) {
 }
 
 @(test)
+http_request_setopt_passes_url_to_curl :: proc(t: ^testing.T) {
+	// Connection is expected to fail. A broken Apple Silicon varargs call to
+	// curl_easy_setopt never delivers CURLOPT_URL, so curl reports a missing URL.
+	_, err := http_request("GET", "http://127.0.0.1:1/", nil, nil, "turso-odin-test")
+	if err == nil {
+		return
+	}
+	msg := error_message(err)
+	defer if io, ok := err.(Io_Err); ok {
+		delete(io.message)
+	}
+	if strings.contains(msg, "libcurl not found") {
+		return
+	}
+	testing.expectf(
+		t,
+		!strings.contains(msg, "bad/illegal format") && !strings.contains(msg, "missing URL"),
+		"curl_easy_setopt must receive CURLOPT_URL; got %s",
+		msg,
+	)
+}
+
+@(test)
 open_sync_rejects_empty_path :: proc(t: ^testing.T) {
 	db, err := open_sync("", "https://example.turso.io", "token")
 	testing.expect(t, db == nil)

@@ -13,10 +13,13 @@ CURL_SYMBOL_COUNT :: 9
 Curl_Lib :: struct {
 	__handle:       dynlib.Library,
 	easy_init:      proc "c" () -> rawptr `dynlib:"curl_easy_init"`,
-	easy_setopt:    rawptr `dynlib:"curl_easy_setopt"`,
+	// curl_easy_setopt/getinfo are C varargs. On Apple Silicon those extra
+	// arguments go on the stack, so a fixed 3-arg proc pointer never delivers
+	// CURLOPT_URL and curl reports "URL using bad/illegal format or missing URL".
+	easy_setopt:    proc "c" (easy: rawptr, opt: c.int, #c_vararg args: ..any) -> c.int `dynlib:"curl_easy_setopt"`,
 	easy_perform:   proc "c" (easy: rawptr) -> c.int `dynlib:"curl_easy_perform"`,
 	easy_cleanup:   proc "c" (easy: rawptr) `dynlib:"curl_easy_cleanup"`,
-	easy_getinfo:   rawptr `dynlib:"curl_easy_getinfo"`,
+	easy_getinfo:   proc "c" (easy: rawptr, info: c.int, #c_vararg args: ..any) -> c.int `dynlib:"curl_easy_getinfo"`,
 	easy_strerror:  proc "c" (code: c.int) -> cstring `dynlib:"curl_easy_strerror"`,
 	slist_append:   proc "c" (list: rawptr, data: cstring) -> rawptr `dynlib:"curl_slist_append"`,
 	slist_free_all: proc "c" (list: rawptr) `dynlib:"curl_slist_free_all"`,
@@ -97,22 +100,12 @@ ensure_curl :: proc() -> Error {
 }
 
 @(private)
-curl_setopt_ptr :: proc(easy: rawptr, opt: c.int, value: rawptr) -> c.int {
-	fn := (proc "c" (rawptr, c.int, rawptr) -> c.int)(curl_lib.easy_setopt)
-	return fn(easy, opt, value)
-}
-
-@(private)
-curl_setopt_long :: proc(easy: rawptr, opt: c.int, value: c.long) -> c.int {
-	fn := (proc "c" (rawptr, c.int, c.long) -> c.int)(curl_lib.easy_setopt)
-	return fn(easy, opt, value)
-}
-
-@(private)
-curl_getinfo_long :: proc(easy: rawptr, info: c.int) -> (value: c.long, code: c.int) {
-	fn := (proc "c" (rawptr, c.int, ^c.long) -> c.int)(curl_lib.easy_getinfo)
-	code = fn(easy, info, &value)
-	return
+curl_check :: proc(code: c.int) -> Error {
+	if code == CURLE_OK {
+		return nil
+	}
+	msg := string(curl_lib.easy_strerror(code))
+	return Io_Err{fmt.aprintf("curl: %s", msg)}
 }
 
 @(private)
@@ -162,26 +155,26 @@ http_request :: proc(
 	defer delete(collected.data)
 
 	curl_url := strings.clone_to_cstring(url, context.temp_allocator)
-	curl_setopt_ptr(easy, CURLOPT_URL, rawptr(curl_url))
-	curl_setopt_ptr(easy, CURLOPT_WRITEFUNCTION, transmute(rawptr)curl_write_cb)
-	curl_setopt_ptr(easy, CURLOPT_WRITEDATA, rawptr(&collected))
-	curl_setopt_long(easy, CURLOPT_FOLLOWLOCATION, 1)
-	curl_setopt_long(easy, CURLOPT_NOSIGNAL, 1)
-	curl_setopt_long(easy, CURLOPT_CONNECTTIMEOUT, 30)
+	curl_check(curl_lib.easy_setopt(easy, CURLOPT_URL, curl_url)) or_return
+	curl_check(curl_lib.easy_setopt(easy, CURLOPT_WRITEFUNCTION, curl_write_cb)) or_return
+	curl_check(curl_lib.easy_setopt(easy, CURLOPT_WRITEDATA, &collected)) or_return
+	curl_check(curl_lib.easy_setopt(easy, CURLOPT_FOLLOWLOCATION, c.long(1))) or_return
+	curl_check(curl_lib.easy_setopt(easy, CURLOPT_NOSIGNAL, c.long(1))) or_return
+	curl_check(curl_lib.easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, c.long(30))) or_return
 
 	if len(user_agent) > 0 {
 		ua := strings.clone_to_cstring(user_agent, context.temp_allocator)
-		curl_setopt_ptr(easy, CURLOPT_USERAGENT, rawptr(ua))
+		curl_check(curl_lib.easy_setopt(easy, CURLOPT_USERAGENT, ua)) or_return
 	}
 
 	if len(method) > 0 && method != "GET" {
 		cm := strings.clone_to_cstring(method, context.temp_allocator)
-		curl_setopt_ptr(easy, CURLOPT_CUSTOMREQUEST, rawptr(cm))
+		curl_check(curl_lib.easy_setopt(easy, CURLOPT_CUSTOMREQUEST, cm)) or_return
 	}
 
 	if len(body) > 0 {
-		curl_setopt_ptr(easy, CURLOPT_POSTFIELDS, raw_data(body))
-		curl_setopt_long(easy, CURLOPT_POSTFIELDSIZE, c.long(len(body)))
+		curl_check(curl_lib.easy_setopt(easy, CURLOPT_POSTFIELDS, raw_data(body))) or_return
+		curl_check(curl_lib.easy_setopt(easy, CURLOPT_POSTFIELDSIZE, c.long(len(body)))) or_return
 	}
 
 	list: rawptr
@@ -196,19 +189,13 @@ http_request :: proc(
 		list = curl_lib.slist_append(list, strings.clone_to_cstring(line, context.temp_allocator))
 	}
 	if list != nil {
-		curl_setopt_ptr(easy, CURLOPT_HTTPHEADER, list)
+		curl_check(curl_lib.easy_setopt(easy, CURLOPT_HTTPHEADER, list)) or_return
 	}
 
-	code := curl_lib.easy_perform(easy)
-	if code != CURLE_OK {
-		msg := string(curl_lib.easy_strerror(code))
-		return {}, Io_Err{fmt.aprintf("curl: %s", msg)}
-	}
+	curl_check(curl_lib.easy_perform(easy)) or_return
 
-	status, info_code := curl_getinfo_long(easy, CURLINFO_RESPONSE_CODE)
-	if info_code != CURLE_OK {
-		return {}, Io_Err{"curl: failed to read HTTP status"}
-	}
+	status: c.long
+	curl_check(curl_lib.easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &status)) or_return
 
 	out := make([]u8, len(collected.data))
 	copy(out, collected.data[:])
