@@ -187,16 +187,26 @@ connection_deinit :: proc(conn: Connection) {
 	native.c_connection_deinit(conn)
 }
 
-connection_exec :: proc(conn: Connection, sql: string) -> (changes: u64, err: Error) {
-	stmt := connection_prepare(conn, sql) or_return
-	defer {
-		_ = statement_finalize(stmt)
-		statement_deinit(stmt)
-	}
-	return statement_execute(stmt)
+// Extra_IO runs alongside statement_run_io. Sync connections use it to drain the
+// Cloud IO queue (HTTP + atomic file read/write) the same way Go's extraIo hook does.
+Extra_IO :: struct {
+	data: rawptr,
+	call: proc(data: rawptr) -> Error,
 }
 
-statement_run_io :: proc(stmt: Statement) -> Error {
+connection_exec :: proc(conn: Connection, sql: string, extra: Extra_IO = {}) -> (changes: u64, err: Error) {
+	stmt := connection_prepare(conn, sql) or_return
+	defer {
+		_ = statement_finalize(stmt, extra)
+		statement_deinit(stmt)
+	}
+	return statement_execute(stmt, extra)
+}
+
+statement_run_io :: proc(stmt: Statement, extra: Extra_IO = {}) -> Error {
+	if extra.call != nil {
+		extra.call(extra.data) or_return
+	}
 	err_ptr: cstring
 	code := native.c_statement_run_io(stmt, &err_ptr)
 	if code == .Ok {
@@ -205,7 +215,7 @@ statement_run_io :: proc(stmt: Statement) -> Error {
 	return status_to_error(code, take_c_string(err_ptr))
 }
 
-statement_execute :: proc(stmt: Statement) -> (changes: u64, err: Error) {
+statement_execute :: proc(stmt: Statement, extra: Extra_IO = {}) -> (changes: u64, err: Error) {
 	for {
 		err_ptr: cstring
 		code := native.c_statement_execute(stmt, &changes, &err_ptr)
@@ -213,7 +223,7 @@ statement_execute :: proc(stmt: Statement) -> (changes: u64, err: Error) {
 		case .Ok, .Done, .Row:
 			return changes, nil
 		case .Io:
-			statement_run_io(stmt) or_return
+			statement_run_io(stmt, extra) or_return
 		case .Busy, .Interrupt, .Busy_Snapshot, .Error, .Misuse, .Constraint, .Read_Only,
 		     .Database_Full, .Not_A_Db, .Corrupt, .Io_Err:
 			return 0, status_to_error(code, take_c_string(err_ptr))
@@ -221,7 +231,7 @@ statement_execute :: proc(stmt: Statement) -> (changes: u64, err: Error) {
 	}
 }
 
-statement_step :: proc(stmt: Statement) -> (has_row: bool, err: Error) {
+statement_step :: proc(stmt: Statement, extra: Extra_IO = {}) -> (has_row: bool, err: Error) {
 	for {
 		err_ptr: cstring
 		code := native.c_statement_step(stmt, &err_ptr)
@@ -231,7 +241,7 @@ statement_step :: proc(stmt: Statement) -> (has_row: bool, err: Error) {
 		case .Ok, .Done:
 			return false, nil
 		case .Io:
-			statement_run_io(stmt) or_return
+			statement_run_io(stmt, extra) or_return
 		case .Busy, .Interrupt, .Busy_Snapshot, .Error, .Misuse, .Constraint, .Read_Only,
 		     .Database_Full, .Not_A_Db, .Corrupt, .Io_Err:
 			return false, status_to_error(code, take_c_string(err_ptr))
@@ -239,7 +249,7 @@ statement_step :: proc(stmt: Statement) -> (has_row: bool, err: Error) {
 	}
 }
 
-statement_reset :: proc(stmt: Statement) -> Error {
+statement_reset :: proc(stmt: Statement, extra: Extra_IO = {}) -> Error {
 	for {
 		err_ptr: cstring
 		code := native.c_statement_reset(stmt, &err_ptr)
@@ -247,7 +257,7 @@ statement_reset :: proc(stmt: Statement) -> Error {
 		case .Ok, .Done:
 			return nil
 		case .Io:
-			statement_run_io(stmt) or_return
+			statement_run_io(stmt, extra) or_return
 		case .Row, .Busy, .Interrupt, .Busy_Snapshot, .Error, .Misuse, .Constraint, .Read_Only,
 		     .Database_Full, .Not_A_Db, .Corrupt, .Io_Err:
 			return status_to_error(code, take_c_string(err_ptr))
@@ -255,7 +265,7 @@ statement_reset :: proc(stmt: Statement) -> Error {
 	}
 }
 
-statement_finalize :: proc(stmt: Statement) -> Error {
+statement_finalize :: proc(stmt: Statement, extra: Extra_IO = {}) -> Error {
 	for {
 		err_ptr: cstring
 		code := native.c_statement_finalize(stmt, &err_ptr)
@@ -263,7 +273,7 @@ statement_finalize :: proc(stmt: Statement) -> Error {
 		case .Ok, .Done:
 			return nil
 		case .Io:
-			statement_run_io(stmt) or_return
+			statement_run_io(stmt, extra) or_return
 		case .Row, .Busy, .Interrupt, .Busy_Snapshot, .Error, .Misuse, .Constraint, .Read_Only,
 		     .Database_Full, .Not_A_Db, .Corrupt, .Io_Err:
 			return status_to_error(code, take_c_string(err_ptr))

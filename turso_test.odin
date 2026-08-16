@@ -1,7 +1,9 @@
 package turso
 
 import "core:math"
+import "core:os"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 
 open_memory :: proc(t: ^testing.T) -> (db: ^DB, ok: bool) {
@@ -454,4 +456,146 @@ constraint_error_message :: proc(t: ^testing.T) {
 	testing.expect(t, is_constraint, "expected constraint error")
 	testing.expect(t, len(error_message(err)) > 0, "constraint error should include a message")
 	delete(error_message(err))
+}
+
+@(test)
+begin_commit_rollback_helpers :: proc(t: ^testing.T) {
+	db, ok := open_memory(t)
+	if !ok {
+		return
+	}
+	defer destroy(db)
+	if !must_exec(t, db, "CREATE TABLE t(a INT)") {
+		return
+	}
+
+	err := begin(db)
+	if !testing.expectf(t, err == nil, "begin: %s", error_message(err)) {
+		return
+	}
+	testing.expect(t, !autocommit(db), "transaction should disable autocommit")
+	if !must_exec(t, db, "INSERT INTO t(a) VALUES(1)") {
+		return
+	}
+	err = rollback(db)
+	if !testing.expectf(t, err == nil, "rollback: %s", error_message(err)) {
+		return
+	}
+	testing.expect(t, autocommit(db), "rollback should restore autocommit")
+
+	count, cok := must_query(t, db, "SELECT COUNT(*) FROM t")
+	if !cok {
+		return
+	}
+	defer destroy(&count)
+	testing.expect(t, next(&count))
+	testing.expect_value(t, column_int(&count, 0), i64(0))
+
+	err = begin(db)
+	if !testing.expectf(t, err == nil, "begin: %s", error_message(err)) {
+		return
+	}
+	if !must_exec(t, db, "INSERT INTO t(a) VALUES(2)") {
+		return
+	}
+	err = commit(db)
+	if !testing.expectf(t, err == nil, "commit: %s", error_message(err)) {
+		return
+	}
+
+	count2, cok2 := must_query(t, db, "SELECT a FROM t")
+	if !cok2 {
+		return
+	}
+	defer destroy(&count2)
+	testing.expect(t, next(&count2))
+	testing.expect_value(t, column_int(&count2, 0), i64(2))
+}
+
+@(test)
+normalize_and_join_sync_urls :: proc(t: ^testing.T) {
+	a := normalize_url("libsql://db.turso.io")
+	defer delete(a)
+	testing.expect_value(t, a, "https://db.turso.io")
+
+	b := normalize_url("turso://db.turso.io")
+	defer delete(b)
+	testing.expect_value(t, b, "https://db.turso.io")
+
+	c := normalize_url("https://db.turso.io")
+	defer delete(c)
+	testing.expect_value(t, c, "https://db.turso.io")
+
+	d := join_url("https://db.turso.io/", "pull")
+	defer delete(d)
+	testing.expect_value(t, d, "https://db.turso.io/pull")
+
+	e := join_url("https://db.turso.io", "/pull")
+	defer delete(e)
+	testing.expect_value(t, e, "https://db.turso.io/pull")
+}
+
+@(test)
+open_sync_rejects_empty_path :: proc(t: ^testing.T) {
+	db, err := open_sync("", "https://example.turso.io", "token")
+	testing.expect(t, db == nil)
+	_, is_misuse := err.(Misuse)
+	testing.expect(t, is_misuse)
+}
+
+@(test)
+push_pull_on_local_db_are_misuse :: proc(t: ^testing.T) {
+	db, ok := open_memory(t)
+	if !ok {
+		return
+	}
+	defer destroy(db)
+
+	_, is_misuse := push(db).(Misuse)
+	testing.expect(t, is_misuse)
+
+	_, err := pull(db)
+	_, is_misuse = err.(Misuse)
+	testing.expect(t, is_misuse)
+
+	_, err = stats(db)
+	_, is_misuse = err.(Misuse)
+	testing.expect(t, is_misuse)
+
+	_, is_misuse = checkpoint(db).(Misuse)
+	testing.expect(t, is_misuse)
+}
+
+@(test)
+open_sync_skip_bootstrap_local_replica :: proc(t: ^testing.T) {
+	dir, derr := os.make_directory_temp("", "turso-odin-sync-*", context.allocator)
+	if !testing.expectf(t, derr == nil, "temp dir: %v", derr) {
+		return
+	}
+	defer os.remove_all(dir)
+	defer delete(dir)
+
+	path := strings.concatenate({dir, "/replica.db"})
+	defer delete(path)
+
+	db, err := open_sync(path, "https://127.0.0.1:1", "token", Sync_Options{skip_bootstrap = true})
+	if !testing.expectf(t, err == nil, "open_sync skip_bootstrap: %s", error_message(err)) {
+		return
+	}
+	defer destroy(db)
+
+	if !must_exec(t, db, "CREATE TABLE t(a INT)") {
+		return
+	}
+	if !must_exec(t, db, "INSERT INTO t(a) VALUES(1)") {
+		return
+	}
+
+	rows, qok := must_query(t, db, "SELECT a FROM t")
+	if !qok {
+		return
+	}
+	defer destroy(&rows)
+	testing.expect(t, next(&rows))
+	testing.expect_value(t, column_int(&rows, 0), i64(1))
 }

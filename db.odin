@@ -2,10 +2,13 @@ package turso
 
 import "core:fmt"
 
+DEFAULT_BUSY_TIMEOUT_MS :: 5000
+
 // DB is an open Turso database and its connection.
 DB :: struct {
 	raw:  Database,
 	conn: Connection,
+	sync: ^Sync_Engine,
 }
 
 Open_Options :: struct {
@@ -20,13 +23,15 @@ Open_Options :: struct {
 // Rows is an in-progress SELECT (or RETURNING) statement.
 // Call next until it returns false, then destroy.
 Rows :: struct {
-	stmt: Statement,
-	err:  Error,
+	stmt:  Statement,
+	err:   Error,
+	extra: Extra_IO,
 }
 
 // Stmt is a prepared statement for repeated bind/exec or query.
 Stmt :: struct {
 	handle: Statement,
+	extra:  Extra_IO,
 }
 
 open :: proc(path: string, opts := Open_Options{}) -> (db: ^DB, err: Error) {
@@ -54,9 +59,7 @@ open :: proc(path: string, opts := Open_Options{}) -> (db: ^DB, err: Error) {
 		return nil, err
 	}
 
-	if opts.busy_timeout_ms > 0 {
-		connection_set_busy_timeout_ms(conn, opts.busy_timeout_ms)
-	}
+	apply_busy_timeout(conn, opts.busy_timeout_ms)
 
 	db = new(DB)
 	db.raw = raw
@@ -72,6 +75,10 @@ destroy_db :: proc(db: ^DB) {
 		_ = connection_close(db.conn)
 		connection_deinit(db.conn)
 	}
+	if db.sync != nil {
+		destroy_sync_engine(db.sync)
+		db.sync = nil
+	}
 	if db.raw != nil {
 		database_deinit(db.raw)
 	}
@@ -82,7 +89,7 @@ destroy_rows :: proc(rows: ^Rows) {
 	if rows == nil || rows.stmt == nil {
 		return
 	}
-	_ = statement_finalize(rows.stmt)
+	_ = statement_finalize(rows.stmt, rows.extra)
 	statement_deinit(rows.stmt)
 	rows.stmt = nil
 }
@@ -91,7 +98,7 @@ destroy_stmt :: proc(stmt: ^Stmt) {
 	if stmt == nil || stmt.handle == nil {
 		return
 	}
-	_ = statement_finalize(stmt.handle)
+	_ = statement_finalize(stmt.handle, stmt.extra)
 	statement_deinit(stmt.handle)
 	stmt.handle = nil
 }
@@ -110,28 +117,45 @@ last_insert_rowid :: proc(db: ^DB) -> i64 {
 	return connection_last_insert_rowid(db.conn)
 }
 
+begin :: proc(db: ^DB) -> Error {
+	_, err := exec(db, "BEGIN")
+	return err
+}
+
+commit :: proc(db: ^DB) -> Error {
+	_, err := exec(db, "COMMIT")
+	return err
+}
+
+rollback :: proc(db: ^DB) -> Error {
+	_, err := exec(db, "ROLLBACK")
+	return err
+}
+
 exec :: proc(db: ^DB, sql: string, args: ..any) -> (changes: u64, err: Error) {
 	if len(args) == 0 {
 		return exec_script(db, sql)
 	}
 
+	extra := db_extra(db)
 	stmt := connection_prepare(db.conn, sql) or_return
-	defer finish_handle(stmt)
+	defer finish_handle(stmt, extra)
 	for arg, i in args {
 		bind_arg(stmt, i + 1, arg) or_return
 	}
-	return statement_execute(stmt)
+	return statement_execute(stmt, extra)
 }
 
 query :: proc(db: ^DB, sql: string, args: ..any) -> (rows: Rows, err: Error) {
+	extra := db_extra(db)
 	stmt := connection_prepare(db.conn, sql) or_return
 	for arg, i in args {
 		if err = bind_arg(stmt, i + 1, arg); err != nil {
-			finish_handle(stmt)
+			finish_handle(stmt, extra)
 			return {}, err
 		}
 	}
-	return Rows{stmt = stmt}, nil
+	return Rows{stmt = stmt, extra = extra}, nil
 }
 
 next :: proc(rows: ^Rows) -> bool {
@@ -139,7 +163,7 @@ next :: proc(rows: ^Rows) -> bool {
 		return false
 	}
 	has_row: bool
-	has_row, rows.err = statement_step(rows.stmt)
+	has_row, rows.err = statement_step(rows.stmt, rows.extra)
 	if rows.err != nil {
 		return false
 	}
@@ -176,7 +200,7 @@ column_blob :: proc(rows: ^Rows, index: int, allocator := context.allocator) -> 
 
 prepare :: proc(db: ^DB, sql: string) -> (stmt: Stmt, err: Error) {
 	handle := connection_prepare(db.conn, sql) or_return
-	return Stmt{handle = handle}, nil
+	return Stmt{handle = handle, extra = db_extra(db)}, nil
 }
 
 bind :: proc(stmt: Stmt, position: int, arg: any) -> Error {
@@ -188,15 +212,24 @@ parameter_index :: proc(stmt: Stmt, name: string) -> int {
 }
 
 exec_stmt :: proc(stmt: Stmt) -> (changes: u64, err: Error) {
-	return statement_execute(stmt.handle)
+	changes, err = statement_execute(stmt.handle, stmt.extra)
+	if err != nil {
+		return
+	}
+	return changes, statement_reset(stmt.handle, stmt.extra)
 }
 
-finish_handle :: proc(stmt: Statement) {
-	_ = statement_finalize(stmt)
+reset :: proc(stmt: Stmt) -> Error {
+	return statement_reset(stmt.handle, stmt.extra)
+}
+
+finish_handle :: proc(stmt: Statement, extra: Extra_IO = {}) {
+	_ = statement_finalize(stmt, extra)
 	statement_deinit(stmt)
 }
 
 exec_script :: proc(db: ^DB, sql: string) -> (total: u64, err: Error) {
+	extra := db_extra(db)
 	start := 0
 	for start < len(sql) {
 		stmt, tail, prep_err := connection_prepare_first(db.conn, sql[start:])
@@ -209,18 +242,18 @@ exec_script :: proc(db: ^DB, sql: string) -> (total: u64, err: Error) {
 
 		if statement_column_count(stmt) == 0 {
 			changes: u64
-			changes, err = statement_execute(stmt)
+			changes, err = statement_execute(stmt, extra)
 			total += changes
 		} else {
 			for {
 				has_row: bool
-				has_row, err = statement_step(stmt)
+				has_row, err = statement_step(stmt, extra)
 				if !has_row {
 					break
 				}
 			}
 		}
-		finish_handle(stmt)
+		finish_handle(stmt, extra)
 		if err != nil {
 			return total, err
 		}

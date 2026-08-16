@@ -1,4 +1,9 @@
 *.bin
 /examples/hello/hello
+/examples/file/file
+/examples/cloud/cloud
 /examples/from-collection/from-collection
 /examples/from-collection/shared
+app.db
+*.db-wal
+*.db-shm

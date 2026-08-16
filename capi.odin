@@ -6,7 +6,7 @@ import "core:dynlib"
 import "core:fmt"
 
 @(private)
-LIB_NAME :: "libturso_sdk_kit.dylib" when ODIN_OS == .Darwin else "libturso_sdk_kit.so"
+LIB_NAME :: "libturso_sync_sdk_kit.dylib" when ODIN_OS == .Darwin else "libturso_sync_sdk_kit.so"
 
 @(private)
 LIB_PLAT :: "darwin-arm64" when (ODIN_OS == .Darwin && ODIN_ARCH == .arm64) else "darwin-amd64" when (ODIN_OS == .Darwin && ODIN_ARCH == .amd64) else "linux-arm64" when (ODIN_OS == .Linux && ODIN_ARCH == .arm64) else "linux-amd64" when (ODIN_OS == .Linux && ODIN_ARCH == .amd64) else ""
@@ -22,7 +22,8 @@ when !#exists(LIB) {
 	#panic("missing " + #directory + LIB + " — clone niveksoft/turso-odin with binaries, or run `make -C bindings/odin install-lib` in the Turso repo")
 }
 
-NATIVE_SYMBOL_COUNT :: 37
+// Local sdk-kit symbols (37) plus turso_sync.h (29). One dylib exports both.
+NATIVE_SYMBOL_COUNT :: 66
 
 @(private)
 Native_Lib :: struct {
@@ -105,6 +106,99 @@ Native_Lib :: struct {
 	c_database_deinit: proc "c" (self: Database) `dynlib:"turso_database_deinit"`,
 	c_connection_deinit: proc "c" (self: Connection) `dynlib:"turso_connection_deinit"`,
 	c_statement_deinit: proc "c" (self: Statement) `dynlib:"turso_statement_deinit"`,
+	c_sync_database_new: proc "c" (
+		db_config: ^C_Database_Config,
+		sync_config: ^C_Sync_Database_Config,
+		database: ^Sync_Database,
+		error_opt_out: ^cstring,
+	) -> Status_Code `dynlib:"turso_sync_database_new"`,
+	c_sync_database_open: proc "c" (
+		self: Sync_Database,
+		operation: ^Sync_Operation,
+		error_opt_out: ^cstring,
+	) -> Status_Code `dynlib:"turso_sync_database_open"`,
+	c_sync_database_create: proc "c" (
+		self: Sync_Database,
+		operation: ^Sync_Operation,
+		error_opt_out: ^cstring,
+	) -> Status_Code `dynlib:"turso_sync_database_create"`,
+	c_sync_database_connect: proc "c" (
+		self: Sync_Database,
+		operation: ^Sync_Operation,
+		error_opt_out: ^cstring,
+	) -> Status_Code `dynlib:"turso_sync_database_connect"`,
+	c_sync_database_stats: proc "c" (
+		self: Sync_Database,
+		operation: ^Sync_Operation,
+		error_opt_out: ^cstring,
+	) -> Status_Code `dynlib:"turso_sync_database_stats"`,
+	c_sync_database_checkpoint: proc "c" (
+		self: Sync_Database,
+		operation: ^Sync_Operation,
+		error_opt_out: ^cstring,
+	) -> Status_Code `dynlib:"turso_sync_database_checkpoint"`,
+	c_sync_database_push_changes: proc "c" (
+		self: Sync_Database,
+		operation: ^Sync_Operation,
+		error_opt_out: ^cstring,
+	) -> Status_Code `dynlib:"turso_sync_database_push_changes"`,
+	c_sync_database_wait_changes: proc "c" (
+		self: Sync_Database,
+		operation: ^Sync_Operation,
+		error_opt_out: ^cstring,
+	) -> Status_Code `dynlib:"turso_sync_database_wait_changes"`,
+	c_sync_database_apply_changes: proc "c" (
+		self: Sync_Database,
+		changes: Sync_Changes,
+		operation: ^Sync_Operation,
+		error_opt_out: ^cstring,
+	) -> Status_Code `dynlib:"turso_sync_database_apply_changes"`,
+	c_sync_operation_resume: proc "c" (self: Sync_Operation, error_opt_out: ^cstring) -> Status_Code `dynlib:"turso_sync_operation_resume"`,
+	c_sync_operation_result_kind: proc "c" (self: Sync_Operation) -> Sync_Result_Kind `dynlib:"turso_sync_operation_result_kind"`,
+	c_sync_operation_result_extract_connection: proc "c" (
+		self: Sync_Operation,
+		connection: ^Connection,
+	) -> Status_Code `dynlib:"turso_sync_operation_result_extract_connection"`,
+	c_sync_operation_result_extract_changes: proc "c" (
+		self: Sync_Operation,
+		changes: ^Sync_Changes,
+	) -> Status_Code `dynlib:"turso_sync_operation_result_extract_changes"`,
+	c_sync_operation_result_extract_stats: proc "c" (
+		self: Sync_Operation,
+		stats: ^C_Sync_Stats,
+	) -> Status_Code `dynlib:"turso_sync_operation_result_extract_stats"`,
+	c_sync_database_io_take_item: proc "c" (
+		self: Sync_Database,
+		item: ^Sync_Io_Item,
+		error_opt_out: ^cstring,
+	) -> Status_Code `dynlib:"turso_sync_database_io_take_item"`,
+	c_sync_database_io_step_callbacks: proc "c" (
+		self: Sync_Database,
+		error_opt_out: ^cstring,
+	) -> Status_Code `dynlib:"turso_sync_database_io_step_callbacks"`,
+	c_sync_database_io_request_kind: proc "c" (self: Sync_Io_Item) -> Sync_Io_Kind `dynlib:"turso_sync_database_io_request_kind"`,
+	c_sync_database_io_request_http: proc "c" (self: Sync_Io_Item, request: ^C_Sync_Io_Http_Request) -> Status_Code `dynlib:"turso_sync_database_io_request_http"`,
+	c_sync_database_io_request_http_header: proc "c" (
+		self: Sync_Io_Item,
+		index: c.size_t,
+		header: ^C_Sync_Io_Http_Header,
+	) -> Status_Code `dynlib:"turso_sync_database_io_request_http_header"`,
+	c_sync_database_io_request_full_read: proc "c" (
+		self: Sync_Io_Item,
+		request: ^C_Sync_Io_Full_Read,
+	) -> Status_Code `dynlib:"turso_sync_database_io_request_full_read"`,
+	c_sync_database_io_request_full_write: proc "c" (
+		self: Sync_Io_Item,
+		request: ^C_Sync_Io_Full_Write,
+	) -> Status_Code `dynlib:"turso_sync_database_io_request_full_write"`,
+	c_sync_database_io_poison: proc "c" (self: Sync_Io_Item, err: ^Slice_Ref) -> Status_Code `dynlib:"turso_sync_database_io_poison"`,
+	c_sync_database_io_status: proc "c" (self: Sync_Io_Item, status: i32) -> Status_Code `dynlib:"turso_sync_database_io_status"`,
+	c_sync_database_io_push_buffer: proc "c" (self: Sync_Io_Item, buffer: ^Slice_Ref) -> Status_Code `dynlib:"turso_sync_database_io_push_buffer"`,
+	c_sync_database_io_done: proc "c" (self: Sync_Io_Item) -> Status_Code `dynlib:"turso_sync_database_io_done"`,
+	c_sync_database_deinit: proc "c" (self: Sync_Database) `dynlib:"turso_sync_database_deinit"`,
+	c_sync_operation_deinit: proc "c" (self: Sync_Operation) `dynlib:"turso_sync_operation_deinit"`,
+	c_sync_database_io_item_deinit: proc "c" (self: Sync_Io_Item) `dynlib:"turso_sync_database_io_item_deinit"`,
+	c_sync_changes_deinit: proc "c" (self: Sync_Changes) `dynlib:"turso_sync_changes_deinit"`,
 }
 
 @(private)
@@ -119,7 +213,7 @@ load_native_lib :: proc "contextless" () {
 		fmt.panicf("failed to load Turso native library at %s: %s", path, dynlib.last_error())
 	}
 	if count != NATIVE_SYMBOL_COUNT {
-		panic("Turso native library is missing symbols")
+		fmt.panicf("Turso native library is missing symbols (got %d, want %d)", count, NATIVE_SYMBOL_COUNT)
 	}
 }
 
@@ -163,13 +257,40 @@ Open_Flags :: enum u32 {
 	Read_Only = 1,
 }
 
+Sync_Io_Kind :: enum i32 {
+	None       = 0,
+	Http       = 1,
+	Full_Read  = 2,
+	Full_Write = 3,
+}
+
+Sync_Result_Kind :: enum i32 {
+	None       = 0,
+	Connection = 1,
+	Changes    = 2,
+	Stats      = 3,
+}
+
 C_Database :: struct {}
 C_Connection :: struct {}
 C_Statement :: struct {}
+C_Sync_Database :: struct {}
+C_Sync_Operation :: struct {}
+C_Sync_Io_Item :: struct {}
+C_Sync_Changes :: struct {}
 
 Database :: ^C_Database
 Connection :: ^C_Connection
 Statement :: ^C_Statement
+Sync_Database :: ^C_Sync_Database
+Sync_Operation :: ^C_Sync_Operation
+Sync_Io_Item :: ^C_Sync_Io_Item
+Sync_Changes :: ^C_Sync_Changes
+
+Slice_Ref :: struct {
+	ptr: rawptr,
+	len: c.size_t,
+}
 
 C_Log :: struct {
 	message:   cstring,
@@ -196,7 +317,76 @@ C_Database_Config :: struct {
 	open_flags:            u32,
 }
 
+C_Sync_Database_Config :: struct {
+	path:                              cstring,
+	remote_url:                        cstring,
+	client_name:                       cstring,
+	long_poll_timeout_ms:              i32,
+	bootstrap_if_empty:                bool,
+	reserved_bytes:                    i32,
+	partial_bootstrap_strategy_prefix: i32,
+	partial_bootstrap_strategy_query:  cstring,
+	partial_bootstrap_segment_size:    c.size_t,
+	partial_bootstrap_prefetch:        bool,
+	remote_encryption_key:             cstring,
+	remote_encryption_cipher:          cstring,
+	push_operations_threshold:         c.size_t,
+	pull_bytes_threshold:              c.size_t,
+	logical_mvcc_pull:                 bool,
+}
+
+C_Sync_Io_Http_Request :: struct {
+	url:     Slice_Ref,
+	method:  Slice_Ref,
+	path:    Slice_Ref,
+	body:    Slice_Ref,
+	headers: i32,
+}
+
+C_Sync_Io_Http_Header :: struct {
+	key:   Slice_Ref,
+	value: Slice_Ref,
+}
+
+C_Sync_Io_Full_Read :: struct {
+	path: Slice_Ref,
+}
+
+C_Sync_Io_Full_Write :: struct {
+	path:    Slice_Ref,
+	content: Slice_Ref,
+}
+
+C_Sync_Stats :: struct {
+	cdc_operations:          i64,
+	main_wal_size:           i64,
+	revert_wal_size:         i64,
+	last_pull_unix_time:     i64,
+	last_push_unix_time:     i64,
+	network_sent_bytes:      i64,
+	network_received_bytes:  i64,
+	revision:                Slice_Ref,
+}
+
 when ODIN_ARCH == .amd64 || ODIN_ARCH == .arm64 {
 	#assert(size_of(C_Database_Config) == 64)
 	#assert(offset_of(C_Database_Config, open_flags) == 56)
+	#assert(size_of(Slice_Ref) == 16)
+	#assert(offset_of(C_Sync_Database_Config, path) == 0)
+	#assert(offset_of(C_Sync_Database_Config, remote_url) == 8)
+	#assert(offset_of(C_Sync_Database_Config, client_name) == 16)
+	#assert(offset_of(C_Sync_Database_Config, long_poll_timeout_ms) == 24)
+	#assert(offset_of(C_Sync_Database_Config, bootstrap_if_empty) == 28)
+	#assert(offset_of(C_Sync_Database_Config, reserved_bytes) == 32)
+	#assert(offset_of(C_Sync_Database_Config, partial_bootstrap_strategy_prefix) == 36)
+	#assert(offset_of(C_Sync_Database_Config, partial_bootstrap_strategy_query) == 40)
+	#assert(offset_of(C_Sync_Database_Config, partial_bootstrap_segment_size) == 48)
+	#assert(offset_of(C_Sync_Database_Config, partial_bootstrap_prefetch) == 56)
+	#assert(offset_of(C_Sync_Database_Config, remote_encryption_key) == 64)
+	#assert(offset_of(C_Sync_Database_Config, remote_encryption_cipher) == 72)
+	#assert(offset_of(C_Sync_Database_Config, push_operations_threshold) == 80)
+	#assert(offset_of(C_Sync_Database_Config, pull_bytes_threshold) == 88)
+	#assert(offset_of(C_Sync_Database_Config, logical_mvcc_pull) == 96)
+	#assert(offset_of(C_Sync_Io_Http_Request, headers) == 64)
+	#assert(size_of(C_Sync_Stats) == 72)
 }
